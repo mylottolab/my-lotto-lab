@@ -44,11 +44,18 @@ const PRODUCTS = {
   move:   { krw: 3000, usd: '1.99', name: { ko: '이사 방향 · 좋은 날', en: 'KoreanFortune moving direction' } },
   lot50:  { krw: 1500, usd: '0.99', name: { ko: '행운의 번호 50개', en: 'KoreanFortune 50 lucky number sets' } },
   lot100: { krw: 2500, usd: '1.99', name: { ko: '행운의 번호 100개', en: 'KoreanFortune 100 lucky number sets' } },
+  // 종합판단운세 — 한 사람 · 한 날짜 · 한 사안마다 (year = 그날 YYYYMMDD, topic = 사안)
+  jdg:  { krw: 5000, usd: '3.99', name: { ko: '종합판단운세 기본형', en: 'KoreanFortune verdict (basic)' } },
+  jdgx: { krw: 7000, usd: '4.99', name: { ko: '종합판단운세 상세형', en: 'KoreanFortune verdict (detailed)' } },
 };
 const LOTTO_GAMES = 12;   // 행운의 번호: year 칸에 「로또 번호 + 1」(1~12)을 적습니다
 const isLot = (p) => p === 'lot50' || p === 'lot100';
-function yearOf(b) { return (b.product === 'toj' || b.product === 'move') ? Number(b.year) : isLot(b.product) ? Number(b.game) + 1 : null; }
-function suffixOf(b) { return (b.product === 'toj' || b.product === 'move') ? ` ${b.year}` : ''; }
+const JDG_TOPICS = ['move', 'contract', 'open', 'exam', 'wedding', 'date', 'travel', 'invest', 'health'];
+const isJdg = (k) => k === 'jdg' || k === 'jdgx';
+function okDay(n) { n = Number(n); if (!Number.isInteger(n) || n < 19000101 || n > 21001231) return false; const y = Math.floor(n / 10000), m = Math.floor(n / 100) % 100, d = n % 100, t = new Date(Date.UTC(y, m - 1, d)); return t.getUTCMonth() === m - 1 && t.getUTCDate() === d; }
+function topicOf(b) { return isJdg(b.product) ? String(b.topic || '') : null; }
+function yearOf(b) { return (b.product === 'toj' || b.product === 'move' || isJdg(b.product)) ? Number(b.year) : isLot(b.product) ? Number(b.game) + 1 : null; }
+function suffixOf(b) { return (b.product === 'toj' || b.product === 'move') ? ` ${b.year}` : isJdg(b.product) ? ` ${b.year}` : ''; }
 
 const okUid = (s) => typeof s === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(s);
 const okEmail = (s) => typeof s === 'string' && s.length <= 120 && /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(s);
@@ -62,6 +69,7 @@ function checkOrder(b) {
   if (!okEmail(b.email)) return '이메일을 확인해 주세요.';
   if (b.product !== 'sub' && !okBkey(b.bkey)) return '대상(생년월일) 정보가 없습니다.';
   if ((b.product === 'toj' || b.product === 'move') && !(Number(b.year) >= 2020 && Number(b.year) <= 2100)) return '연도가 올바르지 않습니다.';
+  if (isJdg(b.product) && (!okDay(b.year) || JDG_TOPICS.indexOf(String(b.topic)) < 0)) return '날짜나 사안이 올바르지 않습니다.';
   if (isLot(b.product) && !(Number.isInteger(Number(b.game)) && Number(b.game) >= 0 && Number(b.game) < LOTTO_GAMES)) return '로또 종류가 올바르지 않습니다.';
   return null;
 }
@@ -95,7 +103,7 @@ async function ownedOrders(uid) {
   const { data: links } = await supabase.from('fortune_links').select('email').eq('uid', uid);
   const emails = [], uids = [uid];
   (links || []).forEach((l) => { if (l.email.indexOf('uid:') === 0) uids.push(l.email.slice(4)); else if (l.email !== GP_EMAIL) emails.push(l.email); });
-  const cols = 'oid,product,bkey,year,expires_at,created_at';
+  const cols = 'oid,product,bkey,year,topic,expires_at,created_at';
   const r1 = await supabase.from('fortune_orders').select(cols).eq('status', 'completed').in('uid', uids);
   if (r1.error) throw new Error(r1.error.message);
   let data = r1.data || [];
@@ -115,12 +123,13 @@ function subAnchor(orders) {
 }
 async function entOf(uid) {
   const data = await ownedOrders(uid);
-  const ent = { sub: null, saju: [], toj: {}, move: {}, lot: [], people: [], peopleMax: SUB_PEOPLE };
+  const ent = { sub: null, saju: [], toj: {}, move: {}, lot: [], jdg: [], people: [], peopleMax: SUB_PEOPLE };
   data.forEach((o) => {
     if (o.product === 'sub' && o.expires_at) { const d = o.expires_at.slice(0, 10); if (!ent.sub || d > ent.sub) ent.sub = d; }
     if (o.product === 'saju' && o.bkey && ent.saju.indexOf(o.bkey) < 0) ent.saju.push(o.bkey);
     if (o.product === 'toj' && o.bkey) { const a = (ent.toj[o.year] = ent.toj[o.year] || []); if (a.indexOf(o.bkey) < 0) a.push(o.bkey); }
     if (o.product === 'move' && o.bkey) { const a = (ent.move[o.year] = ent.move[o.year] || []); if (a.indexOf(o.bkey) < 0) a.push(o.bkey); }
+    if (isJdg(o.product) && o.bkey) ent.jdg.push({ oid: o.oid, bkey: o.bkey, d: o.year, t: o.topic, x: o.product === 'jdgx' ? 1 : 0 });
     if (isLot(o.product) && o.bkey) ent.lot.push({ oid: o.oid, p: o.product, bkey: o.bkey, g: (o.year || 1) - 1, at: o.created_at });
   });
   const anchor = subAnchor(data);
@@ -166,7 +175,7 @@ router.post('/inicis/prepare', async (req, res) => {
   const goodname = p.name.ko + suffixOf(b);
   const { error } = await supabase.from('fortune_orders').insert({
     oid, uid: b.uid, email: b.email.toLowerCase(), product: b.product, bkey: b.bkey || null,
-    year: yearOf(b), method: 'inicis', amount: p.krw, currency: 'KRW',
+    year: yearOf(b), topic: topicOf(b), method: 'inicis', amount: p.krw, currency: 'KRW',
     lang: String(b.lang || '').slice(0, 10), status: 'created',
   });
   if (error) { console.error('[fortune] 주문 저장 실패:', error.message); return res.status(500).json({ error: '결제 준비 중 오류가 발생했습니다.' }); }
@@ -247,7 +256,7 @@ router.post('/paypal/create', async (req, res) => {
     if (!r.ok) { console.error('[fortune] PayPal 주문 실패', JSON.stringify(d)); return res.status(500).json({ error: '주문 생성 실패' }); }
     const { error } = await supabase.from('fortune_orders').insert({
       oid: d.id, uid: b.uid, email: b.email.toLowerCase(), product: b.product, bkey: b.bkey || null,
-      year: yearOf(b), method: 'paypal', amount: Number(p.usd), currency: 'USD',
+      year: yearOf(b), topic: topicOf(b), method: 'paypal', amount: Number(p.usd), currency: 'USD',
       lang: String(b.lang || '').slice(0, 10), status: 'created',
     });
     if (error) { console.error('[fortune] 주문 저장 실패:', error.message); return res.status(500).json({ error: '결제 준비 중 오류' }); }
@@ -329,7 +338,7 @@ router.post('/restore', async (req, res) => {
 //                   FORTUNE_ANDROID_PACKAGE (기본 com.weaveapp.kfortune)
 //   ⚠ 플레이 콘솔 → 사용자 및 권한 에서 그 서비스 계정에 이 앱의 "재무 데이터 보기 · 주문 관리" 권한을 줘야 합니다.
 const ANDROID_PACKAGE = process.env.FORTUNE_ANDROID_PACKAGE || 'com.weaveapp.kfortune';
-const GP_PRODUCT = { kf_year: 'sub', kf_saju: 'saju', kf_toj: 'toj' };
+const GP_PRODUCT = { kf_year: 'sub', kf_saju: 'saju', kf_toj: 'toj', kf_jdg: 'jdg', kf_jdgx: 'jdgx' };
 let gTok = null, gUntil = 0;
 async function googleToken() {
   const now = Math.floor(Date.now() / 1000);
@@ -354,6 +363,7 @@ router.post('/google/verify', async (req, res) => {
   if (!kind || !okUid(b.uid) || typeof b.purchaseToken !== 'string' || b.purchaseToken.length > 600) return res.status(400).json({ error: 'input' });
   if (kind !== 'sub' && !okBkey(b.bkey)) return res.status(400).json({ error: 'bkey' });
   if (kind === 'toj' && !(Number(b.year) >= 2020 && Number(b.year) <= 2100)) return res.status(400).json({ error: 'year' });
+  if (isJdg(kind) && (!okDay(b.year) || JDG_TOPICS.indexOf(String(b.topic)) < 0)) return res.status(400).json({ error: 'jdg' });
   try {
     const tok = await googleToken();
     const url = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${ANDROID_PACKAGE}/purchases/products/${encodeURIComponent(b.productId)}/tokens/${encodeURIComponent(b.purchaseToken)}`;
@@ -368,7 +378,7 @@ router.post('/google/verify', async (req, res) => {
       const p = PRODUCTS[kind];
       const { error } = await supabase.from('fortune_orders').insert({
         oid, uid: b.uid, email: 'google-play@koreanfortune.kr', product: kind, bkey: kind === 'sub' ? null : b.bkey,
-        year: kind === 'toj' ? Number(b.year) : null, method: g.purchaseType === 0 ? 'google_test' : 'google', amount: p.krw, currency: 'KRW', lang: String(b.lang || '').slice(0, 10),
+        year: kind === 'toj' || isJdg(kind) ? Number(b.year) : null, topic: isJdg(kind) ? String(b.topic) : null, method: g.purchaseType === 0 ? 'google_test' : 'google', amount: p.krw, currency: 'KRW', lang: String(b.lang || '').slice(0, 10),
         status: 'created', tid: b.purchaseToken.slice(0, 200) });
       if (error) { console.error('[fortune] 구글 주문 저장 실패', error.message); return res.status(500).json({ error: 'db' }); }
       await grant({ oid, uid: b.uid, product: kind, tid: g.orderId || null });
@@ -428,6 +438,7 @@ router.post('/apple/verify', async (req, res) => {
   if (!kind || !okUid(b.uid) || !/^\d{1,30}$/.test(txid)) return res.status(400).json({ error: 'input' });
   if (kind !== 'sub' && !okBkey(b.bkey)) return res.status(400).json({ error: 'bkey' });
   if (kind === 'toj' && !(Number(b.year) >= 2020 && Number(b.year) <= 2100)) return res.status(400).json({ error: 'year' });
+  if (isJdg(kind) && (!okDay(b.year) || JDG_TOPICS.indexOf(String(b.topic)) < 0)) return res.status(400).json({ error: 'jdg' });
   try {
     const tx = jwsBody((await apple('/inApps/v1/transactions/' + txid)).signedTransactionInfo);
     if (tx.bundleId !== IOS_BUNDLE || tx.productId !== b.productId) return res.status(400).json({ error: 'mismatch' });
@@ -439,7 +450,7 @@ router.post('/apple/verify', async (req, res) => {
       const p = PRODUCTS[kind];
       const { error } = await supabase.from('fortune_orders').insert({
         oid, uid: b.uid, email: GP_EMAIL, product: kind, bkey: kind === 'sub' ? null : b.bkey,
-        year: kind === 'toj' ? Number(b.year) : null, method: tx.environment === 'Sandbox' ? 'apple_test' : 'apple', amount: p.krw, currency: 'KRW', lang: String(b.lang || '').slice(0, 10),
+        year: kind === 'toj' || isJdg(kind) ? Number(b.year) : null, topic: isJdg(kind) ? String(b.topic) : null, method: tx.environment === 'Sandbox' ? 'apple_test' : 'apple', amount: p.krw, currency: 'KRW', lang: String(b.lang || '').slice(0, 10),
         status: 'created', tid: String(tx.originalTransactionId || tx.transactionId) });
       if (error) { console.error('[fortune] 애플 주문 저장 실패', error.message); return res.status(500).json({ error: 'db' }); }
       await grant({ oid, uid: b.uid, product: kind, tid: String(tx.transactionId) });
