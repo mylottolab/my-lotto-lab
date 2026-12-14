@@ -74,7 +74,7 @@ td.n,th.n{text-align:right}
   var API = location.origin + '/api/admin', key = '';
   try { key = sessionStorage.getItem('mll_admin_key') || ''; } catch (e) {}
   var $ = function(id){ return document.getElementById(id); };
-  var NAME = { sub:'1년 이용권', saju:'평생 사주', toj:'토정비결', move:'이사 방향', lot50:'행운의 번호 50', lot100:'행운의 번호 100' };
+  var NAME = { sub:'1년 이용권', saju:'평생 사주', toj:'토정비결', move:'이사 방향', lot50:'행운의 번호 50', lot100:'행운의 번호 100', jdg:'종합판단 기본', jdgx:'종합판단 상세', ctt1:'AI상담 글→글 중급', ctt2:'AI상담 글→글 상급', ctv1:'AI상담 글→음성 중급', ctv2:'AI상담 글→음성 상급', cvt1:'AI상담 음성→글 중급', cvt2:'AI상담 음성→글 상급', cvv1:'AI상담 음성→음성 중급', cvv2:'AI상담 음성→음성 상급' };
   var METHOD = { inicis:'카드(이니시스)', paypal:'PayPal', google:'구글 플레이', apple:'앱스토어', review:'심사용 코드', google_test:'구글(테스트)', apple_test:'애플(테스트)', inicis_test:'카드(테스트)', paypal_test:'PayPal(테스트)' };
   var LANG = { ko:'한국어', en:'English', ja:'日本語', 'zh-Hans':'简体', 'zh-Hant':'繁體', es:'Español', de:'Deutsch', fr:'Français', id:'Indonesia', th:'ไทย', vi:'Tiếng Việt', ar:'العربية', ru:'Русский' };
   var last = null;
