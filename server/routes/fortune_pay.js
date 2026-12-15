@@ -491,4 +491,78 @@ async function restoreApple(uid, orderId) {
   return true;
 }
 
+// ── 공유 링크 (2026-12-15) — 보고 있는 운세 화면을 그대로 「보기 전용」 링크로 ──
+//   POST /share  { html, lang, title, note, cls, uid } → { ok, id }
+//   GET  /share/:id → { ok, html, lang, title, note, cls }   (koreanfortune.kr/s.html?id=… 가 읽어 갑니다)
+//   ⚠ 받은 화면 글은 허락한 태그 · 속성만 남기고 모두 지웁니다(스크립트 · 링크 · 입력칸 · 외부 그림 X).
+//     보는 쪽도 스크립트가 꺼진 칸(sandbox iframe)에 그리므로 이중으로 막힙니다.
+//   180일 뒤 만료 · 한 곳(IP)에서 1시간 30개까지 · 크기 400KB까지.   표: fortune_shares (server/sql/fortune_share.sql)
+const cheerio = require('cheerio');
+const SHARE_DAYS = 180, SHARE_MAX = 400000, SHARE_PER_HOUR = 30;
+const SH_TAGS = new Set(['div', 'span', 'p', 'b', 'strong', 'i', 'em', 'small', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'ul', 'ol', 'li',
+  'section', 'article', 'header', 'footer', 'nav', 'main', 'aside', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'caption', 'sup', 'sub',
+  'mark', 'ruby', 'rt', 'rp', 'figure', 'figcaption', 'blockquote', 'details', 'summary', 'time', 'abbr', 'dl', 'dt', 'dd', 'u', 's',
+  'svg', 'g', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'ellipse', 'text', 'tspan', 'defs', 'lineargradient', 'radialgradient', 'stop', 'title', 'desc', 'clippath']);
+const SH_DROP = new Set(['script', 'style', 'iframe', 'frame', 'object', 'embed', 'form', 'input', 'button', 'select', 'textarea', 'option', 'link', 'meta', 'base',
+  'img', 'picture', 'source', 'audio', 'video', 'track', 'canvas', 'template', 'noscript', 'use', 'image', 'foreignobject', 'animate', 'set', 'animatetransform', 'animatemotion', 'a']);
+const SH_ATTR = new Set(['class', 'style', 'role', 'lang', 'dir', 'colspan', 'rowspan', 'id', 'viewbox', 'width', 'height', 'fill', 'stroke', 'stroke-width',
+  'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'stroke-dashoffset', 'd', 'cx', 'cy', 'r', 'rx', 'ry', 'x', 'y', 'x1', 'x2', 'y1', 'y2', 'dx', 'dy',
+  'points', 'transform', 'opacity', 'fill-opacity', 'stroke-opacity', 'fill-rule', 'clip-rule', 'clip-path', 'text-anchor', 'font-size', 'font-weight', 'font-family',
+  'dominant-baseline', 'offset', 'stop-color', 'stop-opacity', 'xmlns', 'preserveaspectratio', 'gradientunits', 'gradienttransform', 'open', 'datetime']);
+const SH_BAD = /javascript:|vbscript:|data:|url\s*\(|expression\s*\(|@import|behavior\s*:|-moz-binding/i;
+function cleanShare(html) {
+  const $ = cheerio.load(String(html || ''), null, false);
+  $('*').each((_, el) => {
+    const tag = String(el.name || '').toLowerCase();
+    if (SH_DROP.has(tag)) {   // 링크(a)는 글자만 남기고, 나머지는 통째로
+      if (tag === 'a') $(el).replaceWith($('<span></span>').attr('class', el.attribs.class || null).append($(el).contents()));
+      else $(el).remove();
+      return;
+    }
+    if (!SH_TAGS.has(tag)) { $(el).replaceWith($(el).contents()); return; }
+    for (const name of Object.keys(el.attribs || {})) {
+      const n = name.toLowerCase(), v = String(el.attribs[name] || '');
+      if (!(SH_ATTR.has(n) || n.startsWith('aria-')) || SH_BAD.test(v) || (n === 'clip-path' && !/^url\(#/.test(v) && v !== 'none')) $(el).removeAttr(name);
+    }
+  });
+  return $.html();
+}
+const shareHits = new Map();
+function shareRate(ip) {
+  const now = Date.now(), list = (shareHits.get(ip) || []).filter((t) => now - t < 3600e3);
+  if (list.length >= SHARE_PER_HOUR) return false;
+  list.push(now); shareHits.set(ip, list);
+  if (shareHits.size > 5000) shareHits.clear();
+  return true;
+}
+const cut = (s, n) => String(s || '').replace(/[\u0000-\u001f]/g, ' ').slice(0, n);
+
+router.post('/share', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const ip = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+    if (!shareRate(ip)) return res.status(429).json({ ok: false, error: 'rate' });
+    if (typeof b.html !== 'string' || b.html.length < 20 || b.html.length > SHARE_MAX * 2) return res.status(400).json({ ok: false, error: 'html' });
+    const html = cleanShare(b.html);
+    if (html.length > SHARE_MAX) return res.status(413).json({ ok: false, error: 'size' });
+    const id = crypto.randomBytes(9).toString('base64url');
+    const row = { id, html, lang: cut(b.lang, 12).replace(/[^A-Za-z-]/g, '') || 'ko', title: cut(b.title, 120), note: cut(b.note, 120),
+      cls: cut(b.cls, 80).replace(/[^a-z0-9 _-]/gi, ''), uid: okUid(b.uid) ? b.uid : null,
+      expires_at: new Date(Date.now() + SHARE_DAYS * 864e5).toISOString() };
+    const { error } = await supabase.from('fortune_shares').insert(row);
+    if (error) { console.error('[share] insert', error.message); return res.status(500).json({ ok: false, error: 'db' }); }
+    if (Math.random() < 0.02) supabase.from('fortune_shares').delete().lt('expires_at', new Date().toISOString()).then(() => {}, () => {});
+    res.json({ ok: true, id, days: SHARE_DAYS });
+  } catch (e) { console.error('[share]', e.message); res.status(500).json({ ok: false, error: 'server' }); }
+});
+
+router.get('/share/:id', async (req, res) => {
+  const id = String(req.params.id || '');
+  if (!/^[A-Za-z0-9_-]{8,24}$/.test(id)) return res.status(404).json({ ok: false });
+  const { data, error } = await supabase.from('fortune_shares').select('html,lang,title,note,cls,expires_at,created_at').eq('id', id).maybeSingle();
+  if (error || !data || new Date(data.expires_at) < new Date()) return res.status(404).json({ ok: false });
+  res.set('Cache-Control', 'public, max-age=300');
+  res.json({ ok: true, html: data.html, lang: data.lang, title: data.title, note: data.note, cls: data.cls, created_at: data.created_at, expires_at: data.expires_at });
+});
+
 module.exports = router;
