@@ -30,6 +30,10 @@ const MID = process.env.INICIS_MID || 'SIRallimlo';
 const HASH_KEY = process.env.INICIS_PRO_HASHKEY;
 const SERVER_URL = process.env.SERVER_URL || 'https://my-lotto-lab-api.onrender.com';
 const SITE = process.env.FORTUNE_SITE_URL || 'https://koreanfortune.kr';
+// 2026-12-16 도사님께 물어봐(askdosa.com) — 같은 상품 · 같은 서버. 그 집에서 낸 주문은 번호가 AD_로 시작하고 결제 뒤 그 집으로 돌아갑니다
+const DOSA_SITE = process.env.DOSA_SITE_URL || 'https://askdosa.com';
+const isDosa = (b) => b && b.site === 'dosa';
+const siteOf = (oid) => (/^AD_/.test(String(oid || '')) ? DOSA_SITE : SITE);
 const PAYPAL_CLIENT_ID = process.env.PAYPAL_CLIENT_ID;
 const PAYPAL_CLIENT_SECRET = process.env.PAYPAL_CLIENT_SECRET;
 const PAYPAL_MODE = process.env.PAYPAL_MODE || 'sandbox';
@@ -184,7 +188,7 @@ router.post('/inicis/prepare', async (req, res) => {
   if (!HASH_KEY) return res.status(500).json({ error: '카드 결제가 아직 설정되지 않았습니다.' });
   const p = PRODUCTS[b.product];
   const timestamp = Date.now().toString();
-  const oid = `KF_${timestamp}_${crypto.randomBytes(3).toString('hex')}`;
+  const oid = `${isDosa(b) ? 'AD' : 'KF'}_${timestamp}_${crypto.randomBytes(3).toString('hex')}`;
   const amt = String(p.krw);
   const goodname = p.name.ko + suffixOf(b);
   const { error } = await supabase.from('fortune_orders').insert({
@@ -194,9 +198,9 @@ router.post('/inicis/prepare', async (req, res) => {
   });
   if (error) { console.error('[fortune] 주문 저장 실패:', error.message); return res.status(500).json({ error: '결제 준비 중 오류가 발생했습니다.' }); }
   res.json({
-    mid: MID, oid, amt, goodname, buyername: String(b.name || 'KoreanFortune').slice(0, 30), buyeremail: b.email, timestamp,
+    mid: MID, oid, amt, goodname, buyername: String(b.name || (isDosa(b) ? 'AskDosa' : 'KoreanFortune')).slice(0, 30), buyeremail: b.email, timestamp,
     chkfake: sha512b64(`${amt}${oid}${timestamp}${HASH_KEY}`),
-    nextUrl: `${SERVER_URL}/api/fortune/inicis/return`, notiUrl: `${SERVER_URL}/api/fortune/inicis/noti`, closeUrl: `${SITE}/#pay`,
+    nextUrl: `${SERVER_URL}/api/fortune/inicis/return`, notiUrl: `${SERVER_URL}/api/fortune/inicis/noti`, closeUrl: isDosa(b) ? `${DOSA_SITE}/#consult` : `${SITE}/#pay`,
   });
 });
 
@@ -213,31 +217,31 @@ function inicisApprove(idc, mid, tid, amt) {
   });
 }
 
-const back = (res, ok, extra) => res.redirect(`${SITE}/#paid?${ok ? 'ok=1' : 'ok=0'}${extra ? '&' + extra : ''}`);
+const back = (res, ok, extra, oid) => res.redirect(`${siteOf(oid)}/#paid?${ok ? 'ok=1' : 'ok=0'}${extra ? '&' + extra : ''}`);
 
 // ── 이니시스: 결과 ──
 router.post('/inicis/return', async (req, res) => {
   const { P_STATUS, P_RMESG, P_MID, P_OID, P_AUTH_TID, P_AMT, P_IDCNAME } = req.body || {};
-  if (P_STATUS !== '00') return back(res, false, 'msg=' + encodeURIComponent(P_RMESG || ''));
+  if (P_STATUS !== '00') return back(res, false, 'msg=' + encodeURIComponent(P_RMESG || ''), P_OID);
   const { data: order } = await supabase.from('fortune_orders').select('*').eq('oid', P_OID).maybeSingle();
-  if (!order) return back(res, false, 'msg=order');
-  if (order.status === 'completed') return back(res, true, 'oid=' + encodeURIComponent(P_OID));
+  if (!order) return back(res, false, 'msg=order', P_OID);
+  if (order.status === 'completed') return back(res, true, 'oid=' + encodeURIComponent(P_OID), P_OID);
   if (String(order.amount) !== String(P_AMT)) {
     console.error('[fortune] 금액 불일치', P_OID, order.amount, P_AMT);
-    return back(res, false, 'msg=amount');
+    return back(res, false, 'msg=amount', P_OID);
   }
   try {
     const r = await inicisApprove(P_IDCNAME, P_MID, P_AUTH_TID, P_AMT);
     if (r.P_STATUS === '00') {
       await grant({ ...order, tid: r.P_APPL_TID || r.P_TID });
-      return back(res, true, 'oid=' + encodeURIComponent(P_OID));
+      return back(res, true, 'oid=' + encodeURIComponent(P_OID), P_OID);
     }
     await supabase.from('fortune_orders').update({ status: 'failed' }).eq('oid', P_OID);
-    return back(res, false, 'msg=' + encodeURIComponent(r.P_RMESG1 || r.P_RMESG || ''));
+    return back(res, false, 'msg=' + encodeURIComponent(r.P_RMESG1 || r.P_RMESG || ''), P_OID);
   } catch (e) {
     console.error('[fortune] 이니시스 승인 오류:', e.message);
     await supabase.from('fortune_orders').update({ status: 'failed' }).eq('oid', P_OID);
-    return back(res, false, 'msg=approve');
+    return back(res, false, 'msg=approve', P_OID);
   }
 });
 router.post('/inicis/noti', (req, res) => res.send('OK'));
@@ -264,8 +268,8 @@ router.post('/paypal/create', async (req, res) => {
     const r = await fetch(`${PAYPAL_API}/v2/checkout/orders`, { method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({ intent: 'CAPTURE', purchase_units: [{ amount: { currency_code: 'USD', value: p.usd },
-        description: p.name.en + suffixOf(b) }],
-        application_context: { brand_name: 'KoreanFortune', shipping_preference: 'NO_SHIPPING' } }) });
+        description: (isDosa(b) ? p.name.en.replace('KoreanFortune', 'Ask Dosa') : p.name.en) + suffixOf(b) }],
+        application_context: { brand_name: isDosa(b) ? 'Ask Dosa' : 'KoreanFortune', shipping_preference: 'NO_SHIPPING' } }) });
     const d = await r.json();
     if (!r.ok) { console.error('[fortune] PayPal 주문 실패', JSON.stringify(d)); return res.status(500).json({ error: '주문 생성 실패' }); }
     const { error } = await supabase.from('fortune_orders').insert({

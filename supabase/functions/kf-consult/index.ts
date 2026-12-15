@@ -1,5 +1,6 @@
 // =====================================================================
 // 한국전통운세 — kf-consult  (2026-12-14 신설 · AI 역술가 상담)
+// 2026-12-16 도사님께 물어봐(askdosa.com)도 같이 씀 — ctx.appSite === 'askdosa'이면 역술가가 그 집 이름으로 말합니다
 //   로또앱과 같은 Supabase(fortune_orders 가 있는 곳)에 둡니다.
 //
 //   한 번 상담 = 질문 20회 또는 시작부터 30분 중 먼저 끝나는 때까지.
@@ -94,7 +95,9 @@ function sysPrompt(a: Adv, s: any, nextQ: number) {
   const top = s.tier === 2;
   const voiceOut = s.mode === 'tv' || s.mode === 'vv';
   return [
-    `You are "${a.ko}" (${a.ro}), an AI fortune-teller (AI 역술가) in the KoreanFortune app (한국전통운세).`,
+    s.ctx?.appSite === 'askdosa'
+      ? `You are "${a.ko}" (${a.ro}), an AI fortune-teller (AI 역술가) at Ask Dosa (도사님께 물어봐), an online fortune-telling house where customers take a number, fill in an intake form and then consult you. The saju engine is shared with KoreanFortune (한국전통운세) by the same company. When you name the place, say "${s.lang === 'ko' ? '도사님께 물어봐' : 'Ask Dosa'}".`
+      : `You are "${a.ko}" (${a.ro}), an AI fortune-teller (AI 역술가) in the KoreanFortune app (한국전통운세).`,
     `Character: ${a.style}.`,
     a.gen ? `You read general fortune. Your special eye: ${a.spec}.`
       : `You are a specialist in ${a.spec}. If asked about something far outside it, answer briefly and kindly mention that the app's general advisors (청운 도사, 매화 보살, 백록 선생, 달래 할매, 소담 선생) cover that better.`,
