@@ -360,8 +360,13 @@ router.post('/restore', async (req, res) => {
 //                   FORTUNE_ANDROID_PACKAGE (기본 com.weaveapp.kfortune)
 //   ⚠ 플레이 콘솔 → 사용자 및 권한 에서 그 서비스 계정에 이 앱의 "재무 데이터 보기 · 주문 관리" 권한을 줘야 합니다.
 const ANDROID_PACKAGE = process.env.FORTUNE_ANDROID_PACKAGE || 'com.weaveapp.kfortune';
+// 🏮 2026-12-16 Ask Dosa 앱(com.weaveapp.askdosa) — 상담 상품 8개, 이름은 ad_…  (환경변수 없이도 이 값으로 동작)
+const DOSA_ANDROID_PACKAGE = process.env.DOSA_ANDROID_PACKAGE || 'com.weaveapp.askdosa';
+const DOSA_IOS_BUNDLE = process.env.DOSA_IOS_BUNDLE || 'com.weaveapp.askdosa';
+const isDosaSku = (id) => /^ad_/.test(String(id || ''));
 const GP_PRODUCT = { kf_year: 'sub', kf_saju: 'saju', kf_toj: 'toj', kf_jdg: 'jdg', kf_jdgx: 'jdgx',
-  kf_ctt1: 'ctt1', kf_ctt2: 'ctt2', kf_ctv1: 'ctv1', kf_ctv2: 'ctv2', kf_cvt1: 'cvt1', kf_cvt2: 'cvt2', kf_cvv1: 'cvv1', kf_cvv2: 'cvv2' };
+  kf_ctt1: 'ctt1', kf_ctt2: 'ctt2', kf_ctv1: 'ctv1', kf_ctv2: 'ctv2', kf_cvt1: 'cvt1', kf_cvt2: 'cvt2', kf_cvv1: 'cvv1', kf_cvv2: 'cvv2',
+  ad_ctt1: 'ctt1', ad_ctt2: 'ctt2', ad_ctv1: 'ctv1', ad_ctv2: 'ctv2', ad_cvt1: 'cvt1', ad_cvt2: 'cvt2', ad_cvv1: 'cvv1', ad_cvv2: 'cvv2' };
 let gTok = null, gUntil = 0;
 async function googleToken() {
   const now = Math.floor(Date.now() / 1000);
@@ -390,7 +395,7 @@ router.post('/google/verify', async (req, res) => {
   if (isCs(kind) && CS_ADV.indexOf(String(b.topic)) < 0) return res.status(400).json({ error: 'adv' });
   try {
     const tok = await googleToken();
-    const url = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${ANDROID_PACKAGE}/purchases/products/${encodeURIComponent(b.productId)}/tokens/${encodeURIComponent(b.purchaseToken)}`;
+    const url = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${isDosaSku(b.productId) ? DOSA_ANDROID_PACKAGE : ANDROID_PACKAGE}/purchases/products/${encodeURIComponent(b.productId)}/tokens/${encodeURIComponent(b.purchaseToken)}`;
     const r = await fetch(url, { headers: { Authorization: 'Bearer ' + tok } });
     if (!r.ok) { console.error('[fortune] 구글 확인 실패', r.status, (await r.text()).slice(0, 200)); return res.status(400).json({ error: 'google' }); }
     const g = await r.json();
@@ -405,6 +410,7 @@ router.post('/google/verify', async (req, res) => {
         year: kind === 'toj' || isJdg(kind) ? Number(b.year) : null, topic: isJdg(kind) || isCs(kind) ? String(b.topic) : null, method: g.purchaseType === 0 ? 'google_test' : 'google', amount: p.krw, currency: 'KRW', lang: String(b.lang || '').slice(0, 10),
         status: 'created', tid: b.purchaseToken.slice(0, 200) });
       if (error) { console.error('[fortune] 구글 주문 저장 실패', error.message); return res.status(500).json({ error: 'db' }); }
+      if (isDosaSku(b.productId)) await supabase.from('fortune_orders').update({ site: 'dosa' }).eq('oid', oid).then(() => {}, () => {});   // 관리 통계: Ask Dosa
       await grant({ oid, uid: b.uid, product: kind, tid: g.orderId || null });
     }
     if (g.acknowledgementState === 0) {   // 앱이 "소비"하지 못해도 사흘 뒤 자동 환불되지 않게
@@ -420,11 +426,12 @@ router.post('/google/verify', async (req, res) => {
 //   서버가 애플(App Store Server API)에 직접 거래를 물어보고, 진짜일 때만 엽니다.
 //   열쇠는 알림로또·부름과 같은 「앱 내 구입 키」(APPLE_IAP_KEY_ID · APPLE_IAP_ISSUER_ID · APPLE_IAP_KEY_P8)를 그대로 씁니다.
 const IOS_BUNDLE = process.env.FORTUNE_IOS_BUNDLE || 'com.weaveapp.kfortune';
-let aJwt = null, aAt = 0;
+const aJwt = {}, aAt = {};   // 앱(번들)마다 따로
 const b64u = (buf) => Buffer.from(buf).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
-function appleJwt() {
+function appleJwt(bid) {
+  bid = bid || IOS_BUNDLE;
   const now = Math.floor(Date.now() / 1000);
-  if (aJwt && now - aAt < 15 * 60) return aJwt;
+  if (aJwt[bid] && now - aAt[bid] < 15 * 60) return aJwt[bid];
   const kid = (process.env.APPLE_IAP_KEY_ID || '').replace(/[^A-Za-z0-9]/g, '');
   const iss = (process.env.APPLE_IAP_ISSUER_ID || '').replace(/[^A-Za-z0-9-]/g, '');
   let p8 = (process.env.APPLE_IAP_KEY_P8 || '').replace(/\\n/g, '\n');
@@ -434,18 +441,18 @@ function appleJwt() {
     p8 = '-----BEGIN PRIVATE KEY-----\n' + body.match(/.{1,64}/g).join('\n') + '\n-----END PRIVATE KEY-----\n';
   }
   const head = b64u(JSON.stringify({ alg: 'ES256', kid, typ: 'JWT' }));
-  const claims = b64u(JSON.stringify({ iss, iat: now, exp: now + 1200, aud: 'appstoreconnect-v1', bid: IOS_BUNDLE }));
+  const claims = b64u(JSON.stringify({ iss, iat: now, exp: now + 1200, aud: 'appstoreconnect-v1', bid }));
   const sig = crypto.sign('sha256', Buffer.from(head + '.' + claims), { key: p8, dsaEncoding: 'ieee-p1363' });
-  aJwt = head + '.' + claims + '.' + b64u(sig); aAt = now;
-  return aJwt;
+  aJwt[bid] = head + '.' + claims + '.' + b64u(sig); aAt[bid] = now;
+  return aJwt[bid];
 }
 const jwsBody = (j) => JSON.parse(Buffer.from((String(j || '').split('.')[1] || '').replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
-async function apple(path) {
+async function apple(path, bid) {
   let last = '';
   for (const host of ['https://api.storekit.itunes.apple.com', 'https://api.storekit-sandbox.itunes.apple.com']) {
-    const r = await fetch(host + path, { headers: { Authorization: 'Bearer ' + appleJwt() } });
+    const r = await fetch(host + path, { headers: { Authorization: 'Bearer ' + appleJwt(bid) } });
     if (r.ok) { const b = await r.json(); if (b.status === undefined || b.status === 0) return b; last += ' status' + b.status; continue; }
-    if (r.status === 401) aJwt = null;
+    if (r.status === 401) aJwt[bid || IOS_BUNDLE] = null;
     last += ' ' + r.status;
   }
   throw new Error('애플 확인 실패' + last);
@@ -465,8 +472,9 @@ router.post('/apple/verify', async (req, res) => {
   if (isJdg(kind) && (!okDay(b.year) || JDG_TOPICS.indexOf(String(b.topic)) < 0)) return res.status(400).json({ error: 'jdg' });
   if (isCs(kind) && CS_ADV.indexOf(String(b.topic)) < 0) return res.status(400).json({ error: 'adv' });
   try {
-    const tx = jwsBody((await apple('/inApps/v1/transactions/' + txid)).signedTransactionInfo);
-    if (tx.bundleId !== IOS_BUNDLE || tx.productId !== b.productId) return res.status(400).json({ error: 'mismatch' });
+    const bid = isDosaSku(b.productId) ? DOSA_IOS_BUNDLE : IOS_BUNDLE;
+    const tx = jwsBody((await apple('/inApps/v1/transactions/' + txid, bid)).signedTransactionInfo);
+    if (tx.bundleId !== bid || tx.productId !== b.productId) return res.status(400).json({ error: 'mismatch' });
     if (tx.revocationDate) return res.status(400).json({ error: 'revoked' });
     if (tx.appAccountToken && tx.appAccountToken.toLowerCase() !== accountUuid(b.uid)) return res.status(403).json({ error: 'owner' });
     const oid = 'AP:' + tx.transactionId;
@@ -478,6 +486,7 @@ router.post('/apple/verify', async (req, res) => {
         year: kind === 'toj' || isJdg(kind) ? Number(b.year) : null, topic: isJdg(kind) || isCs(kind) ? String(b.topic) : null, method: tx.environment === 'Sandbox' ? 'apple_test' : 'apple', amount: p.krw, currency: 'KRW', lang: String(b.lang || '').slice(0, 10),
         status: 'created', tid: String(tx.originalTransactionId || tx.transactionId) });
       if (error) { console.error('[fortune] 애플 주문 저장 실패', error.message); return res.status(500).json({ error: 'db' }); }
+      if (isDosaSku(b.productId)) await supabase.from('fortune_orders').update({ site: 'dosa' }).eq('oid', oid).then(() => {}, () => {});   // 관리 통계: Ask Dosa
       await grant({ oid, uid: b.uid, product: kind, tid: String(tx.transactionId) });
     }
     res.json({ ok: true, orderId: oid });
@@ -485,7 +494,8 @@ router.post('/apple/verify', async (req, res) => {
 });
 // 아이폰 구매 복원: 애플 영수증 메일의 주문 번호(M…)로 그 결제들을 찾아 이 기기에 이어 붙입니다
 async function restoreApple(uid, orderId) {
-  const b = await apple('/inApps/v1/lookup/' + encodeURIComponent(orderId));
+  let b = await apple('/inApps/v1/lookup/' + encodeURIComponent(orderId)).catch(() => ({}));
+  if (!(b.signedTransactions || []).length) b = await apple('/inApps/v1/lookup/' + encodeURIComponent(orderId), DOSA_IOS_BUNDLE).catch(() => ({}));   // Ask Dosa 앱 영수증
   const ids = (b.signedTransactions || []).map((j) => 'AP:' + jwsBody(j).transactionId);
   if (!ids.length) return false;
   const { data } = await supabase.from('fortune_orders').select('uid').in('oid', ids).eq('status', 'completed');
