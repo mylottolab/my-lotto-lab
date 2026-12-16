@@ -325,7 +325,7 @@ Deno.serve(async (req) => {
       if (!t) {
         const day = kstDay();
         const { count } = await admin.from('fortune_consult_intake').select('oid', { count: 'exact', head: true }).eq('day', day);
-        await admin.from('fortune_consult_intake').insert({ oid, ticket: (count || 0) + 1, day }).then(() => {}, () => {});
+        await admin.from('fortune_consult_intake').insert({ oid, ticket: (count || 0) + 11, day })   // 번호표는 11번부터 (2026-12-17 대표님).then(() => {}, () => {});
         t = await getT();
       }
       if (!t) throw new Error('ticket');
