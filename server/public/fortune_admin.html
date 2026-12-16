@@ -126,7 +126,7 @@ td.n,th.n{text-align:right}
     var s = j.sum;
     $('kpis').innerHTML = [
       [won(s.gross), '매출(결제 완료)'], [s.orders.toLocaleString('ko-KR') + '건', '결제 건수'], [s.buyers.toLocaleString('ko-KR') + '명', '구매 기기 수'],
-      [j.people.toLocaleString('ko-KR') + '명', '1년 이용권 등록 인원(전체)'], [j.links.toLocaleString('ko-KR') + '건', '구매 복원 연결(전체)'], [s.pending + ' · ' + s.test, '결제 대기 · 테스트/심사']
+      [j.people.toLocaleString('ko-KR') + '명', '1년 이용권 등록 인원(전체)'], [j.links.toLocaleString('ko-KR') + '건', '구매 복원 연결(전체)'], [s.pending + ' · ' + s.test + ' · ' + (s.refunded || 0), '결제 대기 · 테스트/심사 · 환불']
     ].filter(function(k){ return APPN !== 'askdosa' || !/이용권 등록|구매 복원/.test(k[1]); }).map(function(k){ return '<div class="card kpi"><b>' + k[0] + '</b><span>' + k[1] + '</span></div>'; }).join('');
     function box(title, obj, label){
       var ks = Object.keys(obj); if (!ks.length) return '<div class="card"><h2>' + title + '</h2><p class="msg">없음</p></div>';
@@ -137,7 +137,7 @@ td.n,th.n{text-align:right}
     $('breaks').innerHTML = box('상품별', s.byProduct) + box('결제 수단별', s.byChannel, METHOD) + box('언어별 결제', s.byLang, LANG);
     $('cnt').textContent = j.rows.length + '건' + (j.rows.length >= 2000 ? ' (최근 2000건까지)' : '');
     $('tbl').innerHTML = '<tr><th>주문 시각</th><th>상품</th><th>수단</th><th class="n">금액</th><th>상태</th><th>이메일</th><th>언어</th><th>주문번호</th><th>기기</th><th></th></tr>' + j.rows.map(function(o){
-      var st = o.status !== 'completed' ? '<span class="chip wait">' + esc(o.status === 'created' ? '결제 대기' : o.status) + '</span>' : o.sale ? '<span class="chip ok">결제 완료</span>' : '<span class="chip test">' + (o.method === 'review' ? '심사' : '테스트') + '</span>';
+      var st = o.status !== 'completed' ? '<span class="chip wait">' + esc(o.status === 'created' ? '결제 대기' : o.status === 'refunded' ? '환불' : o.status === 'failed' ? '실패' : o.status) + '</span>' : o.sale ? '<span class="chip ok">결제 완료</span>' : '<span class="chip test">' + (o.method === 'review' ? '심사' : '테스트') + '</span>';
       var amt = o.currency === 'USD' ? '$' + Number(o.amount).toFixed(2) + '<br><span class="msg">' + won(o.krw) + '</span>' : won(o.amount);
       var prod = (NAME[o.product] || o.product) + (o.year ? ' ' + (/^lot/.test(o.product) ? '· 로또 ' + o.year + '번' : o.year) : '') + (o.product === 'sub' && o.expires_at ? '<br><span class="msg">~' + esc(o.expires_at.slice(0,10)) + '</span>' : '');
       var mail = /@koreanfortune\.kr$/.test(o.email || '') ? '<span class="msg">(앱 결제)</span>' : esc(o.email);

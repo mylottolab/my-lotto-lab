@@ -610,11 +610,12 @@ router.get('/fortune/orders', requireAdmin, async (req, res) => {
     rows.forEach((o) => { o.app = fortuneApp(o); });
     if (app !== 'all') rows = rows.filter((o) => o.app === app);
     if (qs) rows = rows.filter((o) => [o.oid, o.email, o.uid].some((v) => String(v || '').toLowerCase().includes(qs)));
-    const sum = { orders: 0, gross: 0, buyers: 0, byProduct: {}, byChannel: {}, byLang: {}, pending: 0, test: 0 };
+    const sum = { orders: 0, gross: 0, buyers: 0, byProduct: {}, byChannel: {}, byLang: {}, pending: 0, test: 0, refunded: 0 };
     const buyers = new Set();
     rows.forEach((o) => {
       o.krw = o.currency === 'USD' ? Math.round(Number(o.amount) * rate) : Number(o.amount) || 0;
       o.sale = !!isSale(o);
+      if (o.status === 'refunded') { sum.refunded++; return; }
       if (o.status !== 'completed') { sum.pending++; return; }
       if (!o.sale) { sum.test++; return; }
       sum.orders++; sum.gross += o.krw; buyers.add(o.uid);
