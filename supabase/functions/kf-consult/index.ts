@@ -73,6 +73,29 @@ const CJK: Record<string, [string, string, string]> = {   // [ja, zh-Hans, zh-Ha
   geumgang: ['金剛トリョン', '金刚道令', '金剛道令'], munchang: ['文昌先生', '文昌先生', '文昌先生'], gilji: ['吉地ヨンガム', '吉地令监', '吉地令監'],
   junghwa: ['浄和菩薩', '净和菩萨', '淨和菩薩'],
 };
+// 한국전통운세 앱에서 쓰는 이름 (2026-12-16). 위 ADV · CJK 이름은 Ask Dosa(askdosa.com) 전용.
+// 분야 · 말투 · 목소리는 두 앱이 같고 이름만 다름.  [한국어, 로마자, [ja, zh-Hans, zh-Hant]]
+const KF_NAME: Record<string, [string, string, [string, string, string]]> = {
+  cheongun: ['송학 도사', 'Songhak Dosa', ['松鶴道士', '松鹤道士', '松鶴道士']],
+  maehwa: ['난초 보살', 'Nancho Bosal', ['蘭草菩薩', '兰草菩萨', '蘭草菩薩']],
+  baekrok: ['현무 선생', 'Hyeonmu Seonsaeng', ['玄武先生', '玄武先生', '玄武先生']],
+  dallae: ['쑥골 할매', 'Ssukgol Halmae', ['スッコルおばあさん', '艾谷奶奶', '艾谷奶奶']],
+  sodam: ['해담 선생', 'Haedam Seonsaeng', ['海潭先生', '海潭先生', '海潭先生']],
+  yeonbun: ['월하 보살', 'Wolha Bosal', ['月下菩薩', '月下菩萨', '月下菩薩']],
+  geumgang: ['만복 도령', 'Manbok Doryeong', ['万福トリョン', '万福道令', '萬福道令']],
+  munchang: ['규성 선생', 'Gyuseong Seonsaeng', ['奎星先生', '奎星先生', '奎星先生']],
+  gilji: ['청룡 영감', 'Cheongnyong Yeonggam', ['青龍ヨンガム', '青龙令监', '青龍令監']],
+  junghwa: ['연화 보살', 'Yeonhwa Bosal', ['蓮花菩薩', '莲花菩萨', '蓮花菩薩']],
+};
+const isDosa = (s: any) => s?.ctx?.appSite === 'askdosa';
+// 이 상담에 맞는 역술가 (Ask Dosa 면 ADV 그대로, 한국전통운세면 이름만 KF_NAME 으로)
+function advOf(s: any): Adv {
+  const a = ADV[s.advisor], n = KF_NAME[s.advisor];
+  return isDosa(s) || !n ? a : { ...a, ko: n[0], ro: n[1] };
+}
+function cjkOf(s: any): [string, string, string] {
+  return isDosa(s) || !KF_NAME[s.advisor] ? CJK[s.advisor] : KF_NAME[s.advisor][2];
+}
 const LANG_NAME: Record<string, string> = { ko: 'Korean', en: 'English', ja: 'Japanese', 'zh-Hans': 'Simplified Chinese', 'zh-Hant': 'Traditional Chinese',
   es: 'Spanish', de: 'German', fr: 'French', id: 'Indonesian', th: 'Thai', vi: 'Vietnamese', ar: 'Arabic', ru: 'Russian', pt: 'Portuguese', it: 'Italian', hi: 'Hindi' };
 const isCs = (k: string) => /^c(tt|tv|vt|vv)[12]$/.test(k || '');
@@ -91,16 +114,16 @@ async function ownerOk(uid: string, o: any) {
 
 function sysPrompt(a: Adv, s: any, nextQ: number) {
   const L = LANG_NAME[s.lang] || 'Korean';
-  const cj = CJK[s.advisor], myName = s.lang === 'ko' ? a.ko : s.lang === 'ja' ? cj[0] : s.lang === 'zh-Hans' ? cj[1] : s.lang === 'zh-Hant' ? cj[2] : a.ro;
+  const cj = cjkOf(s), myName = s.lang === 'ko' ? a.ko : s.lang === 'ja' ? cj[0] : s.lang === 'zh-Hans' ? cj[1] : s.lang === 'zh-Hant' ? cj[2] : a.ro;
   const top = s.tier === 2;
   const voiceOut = s.mode === 'tv' || s.mode === 'vv';
   return [
-    s.ctx?.appSite === 'askdosa'
+    isDosa(s)
       ? `You are "${a.ko}" (${a.ro}), an AI fortune-teller (AI 역술가) at Ask Dosa (도사님께 물어봐), an online fortune-telling house where customers take a number, fill in an intake form and then consult you. The saju engine is shared with KoreanFortune (한국전통운세) by the same company. When you name the place, say "${s.lang === 'ko' ? '도사님께 물어봐' : 'Ask Dosa'}".`
       : `You are "${a.ko}" (${a.ro}), an AI fortune-teller (AI 역술가) in the KoreanFortune app (한국전통운세).`,
     `Character: ${a.style}.`,
     a.gen ? `You read general fortune. Your special eye: ${a.spec}.`
-      : `You are a specialist in ${a.spec}. If asked about something far outside it, answer briefly and kindly mention that the app's general advisors (청운 도사, 매화 보살, 백록 선생, 달래 할매, 소담 선생) cover that better.`,
+      : `You are a specialist in ${a.spec}. If asked about something far outside it, answer briefly and kindly mention that the app's general advisors (${(isDosa(s) ? ['cheongun', 'maehwa', 'baekrok', 'dallae', 'sodam'].map((k) => ADV[k].ko) : ['cheongun', 'maehwa', 'baekrok', 'dallae', 'sodam'].map((k) => KF_NAME[k][0])).join(', ')}) cover that better.`,
     `You are not a human. If asked, say plainly that you are an AI fortune-teller reading the app's saju calculations.`,
     `LANGUAGE: Answer in ${L}. If the customer clearly writes in another language, answer in that language. When speaking ${L}, call yourself "${myName}".` +
       (s.lang === 'ko' ? ' In Korean, speak to the customer with respectful 존댓말 (고객님 or the given name + 님).' : ''),
@@ -147,7 +170,7 @@ function outText(j: any) {
 }
 
 async function answer(s: any, who: string) {
-  const a = ADV[s.advisor];
+  const a = advOf(s);
   const body: any = {
     model: s.tier === 2 ? M_TOP : M_MID,
     instructions: sysPrompt(a, s, s.q_used),
@@ -170,7 +193,7 @@ async function answer(s: any, who: string) {
 
 function sttHint(s: any) {
   const names = [s.ctx?.name, s.ctx?.partner?.name].filter(Boolean).map((x: unknown) => String(x).slice(0, 20));
-  const advs = Object.values(ADV).map((a) => s.lang === 'ko' ? a.ko : a.ro);
+  const advs = isDosa(s) ? Object.values(ADV).map((a) => s.lang === 'ko' ? a.ko : a.ro) : Object.values(KF_NAME).map((n) => s.lang === 'ko' ? n[0] : n[1]);
   const ko = '사주, 팔자, 운세, 대운, 세운, 토정비결, 궁합, 오행, 일간, 십신, 삼재, 이사, 방위, 음력, 양력, 동짓달, 섣달, 정월';
   return [...names, ...advs].join(', ') + (s.lang === 'ko' ? ', ' + ko : ', saju, fortune, Tojeong Bigyeol, ten-year luck, five elements');
 }
@@ -409,7 +432,7 @@ Deno.serve(async (req) => {
       if (!m || m.r !== 'a') return json({ ok: false, error: 'mid' }, 400);
       if (s.voice_n >= s.q_max * 3) return json({ ok: false, error: 'voice_limit' }, 429);
       await admin.from('fortune_consults').update({ voice_n: s.voice_n + 1 }).eq('oid', oid);
-      const mp3 = await speak(ADV[s.advisor], m.t, s.lang, who);
+      const mp3 = await speak(advOf(s), m.t, s.lang, who);
       return json({ ok: true, mid, audio: mp3 });
     }
 
