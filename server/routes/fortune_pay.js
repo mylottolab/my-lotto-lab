@@ -34,6 +34,8 @@ const SITE = process.env.FORTUNE_SITE_URL || 'https://koreanfortune.kr';
 const DOSA_SITE = process.env.DOSA_SITE_URL || 'https://askdosa.com';
 const isDosa = (b) => b && b.site === 'dosa';
 const siteOf = (oid) => (/^AD_/.test(String(oid || '')) ? DOSA_SITE : SITE);
+// 관리 통계용: Ask Dosa 주문에 site='dosa' 표시 (fortune_orders.site 열이 없으면 조용히 넘어감 — 결제에는 영향 없음)
+const markSite = (b, oid) => { if (isDosa(b)) supabase.from('fortune_orders').update({ site: 'dosa' }).eq('oid', oid).then(() => {}, () => {}); };
 const PAYPAL_CLIENT_ID = process.env.PAYPAL_CLIENT_ID;
 const PAYPAL_CLIENT_SECRET = process.env.PAYPAL_CLIENT_SECRET;
 const PAYPAL_MODE = process.env.PAYPAL_MODE || 'sandbox';
@@ -197,6 +199,7 @@ router.post('/inicis/prepare', async (req, res) => {
     lang: String(b.lang || '').slice(0, 10), status: 'created',
   });
   if (error) { console.error('[fortune] 주문 저장 실패:', error.message); return res.status(500).json({ error: '결제 준비 중 오류가 발생했습니다.' }); }
+  markSite(b, oid);
   res.json({
     mid: MID, oid, amt, goodname, buyername: String(b.name || (isDosa(b) ? 'AskDosa' : 'KoreanFortune')).slice(0, 30), buyeremail: b.email, timestamp,
     chkfake: sha512b64(`${amt}${oid}${timestamp}${HASH_KEY}`),
@@ -278,6 +281,7 @@ router.post('/paypal/create', async (req, res) => {
       lang: String(b.lang || '').slice(0, 10), status: 'created',
     });
     if (error) { console.error('[fortune] 주문 저장 실패:', error.message); return res.status(500).json({ error: '결제 준비 중 오류' }); }
+    markSite(b, d.id);
     res.json({ id: d.id });
   } catch (e) { console.error('[fortune] PayPal create 오류', e.message); res.status(500).json({ error: '결제 준비 중 오류' }); }
 });

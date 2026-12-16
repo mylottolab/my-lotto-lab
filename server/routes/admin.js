@@ -558,13 +558,19 @@ const FORTUNE_CH = { inicis: 'pg', paypal: 'pg', google: 'google', apple: 'apple
 async function usdRate() {
   try { const { data } = await supabase.from('exchange_rate').select('usd_to_point').eq('id', 1).maybeSingle(); return Number(data && data.usd_to_point) || 1400; } catch (e) { return 1400; }
 }
+// 🏮 2026-12-16 도사님께 물어봐(askdosa.com) — 같은 표(fortune_orders)를 쓰고 앱만 나눠 셉니다.
+//   주문번호 AD_… (이니시스) 또는 site='dosa' (PayPal 등) → askdosa, 나머지 → kfortune
+let FORTUNE_HAS_SITE = true;   // fortune_orders.site 열이 아직 없으면 false 로 바꾸고 그 열 없이 읽음 (10분마다 다시 확인)
+setInterval(() => { FORTUNE_HAS_SITE = true; }, 600000).unref();
+const fortuneApp = (o) => (o.site === 'dosa' || /^AD_/.test(String(o.oid || '')) ? 'askdosa' : 'kfortune');
 async function fortuneOrders(fromIso, toIso, extra) {
   const out = [];
   for (let off = 0; off < 100000; off += 1000) {
-    let q = supabase.from('fortune_orders').select('oid, uid, email, product, bkey, year, method, amount, currency, status, lang, created_at, completed_at, expires_at')
+    let q = supabase.from('fortune_orders').select('oid, uid, email, product, bkey, year, method, amount, currency, status, lang, created_at, completed_at, expires_at' + (FORTUNE_HAS_SITE ? ', site' : ''))
       .gte('created_at', fromIso).lte('created_at', toIso).order('created_at', { ascending: false }).range(off, off + 999);
     if (extra) q = extra(q);
     const { data, error } = await q;
+    if (error && FORTUNE_HAS_SITE && /site/.test(error.message)) { FORTUNE_HAS_SITE = false; return fortuneOrders(fromIso, toIso, extra); }
     if (error) throw new Error(error.message);
     out.push(...(data || []));
     if (!data || data.length < 1000) break;
@@ -582,8 +588,9 @@ async function fortuneSalesRows(fromIso, toIso) {
     const product = FORTUNE_NAME[o.product] || o.product;
     const channel = FORTUNE_CH[o.method];
     const krw = o.currency === 'USD' ? Math.round(Number(o.amount) * rate) : Number(o.amount) || 0;
-    const k = day + '|' + product + '|' + channel;
-    if (!agg[k]) agg[k] = { day, app: 'kfortune', product, channel, orders: 0, gross: 0, refunds: 0, refund: 0 };
+    const app = fortuneApp(o);
+    const k = day + '|' + app + '|' + product + '|' + channel;
+    if (!agg[k]) agg[k] = { day, app, product, channel, orders: 0, gross: 0, refunds: 0, refund: 0 };
     agg[k].orders += 1; agg[k].gross += krw;
   });
   return Object.values(agg);
@@ -598,7 +605,10 @@ router.get('/fortune/orders', requireAdmin, async (req, res) => {
     const toIso = new Date(Date.parse(to + 'T23:59:59.999+09:00')).toISOString();
     const qs = String(req.query.q || '').trim().slice(0, 80).toLowerCase();
     const rate = await usdRate();
+    const app = req.query.app === 'askdosa' ? 'askdosa' : req.query.app === 'all' ? 'all' : 'kfortune';
     let rows = await fortuneOrders(fromIso, toIso);
+    rows.forEach((o) => { o.app = fortuneApp(o); });
+    if (app !== 'all') rows = rows.filter((o) => o.app === app);
     if (qs) rows = rows.filter((o) => [o.oid, o.email, o.uid].some((v) => String(v || '').toLowerCase().includes(qs)));
     const sum = { orders: 0, gross: 0, buyers: 0, byProduct: {}, byChannel: {}, byLang: {}, pending: 0, test: 0 };
     const buyers = new Set();
@@ -616,7 +626,7 @@ router.get('/fortune/orders', requireAdmin, async (req, res) => {
     sum.buyers = buyers.size;
     const { count: people } = await supabase.from('fortune_people').select('bkey', { count: 'exact', head: true });
     const { count: links } = await supabase.from('fortune_links').select('uid', { count: 'exact', head: true });
-    res.json({ rate, sum, people: people || 0, links: links || 0, rows: rows.slice(0, 2000) });
+    res.json({ app, rate, sum, people: people || 0, links: links || 0, rows: rows.slice(0, 2000) });
   } catch (e) { console.error('[admin] 운세 주문 조회 오류:', e.message); res.status(500).json({ error: '조회 중 오류가 발생했습니다.' }); }
 });
 // POST /api/admin/fortune/mark-test { oid, test:true|false }   테스트 결제를 매출에서 빼거나 되돌림
@@ -667,8 +677,8 @@ router.get('/weave-sales', requireAdmin, async (req, res) => {
       if (!agg[k]) agg[k] = { day, app: 'allim', product, channel, orders: 0, gross: 0, refunds: 0, refund: 0 };
       agg[k].orders += 1; agg[k].gross += amt;
     });
-    // 🔮 2026-11-25 한국전통운세(koreanfortune.kr) — 같은 서버 · 같은 관리자 키
-    try { (await fortuneSalesRows(fromIso, toIso)).forEach((r) => { agg['kf|' + r.day + '|' + r.product + '|' + r.channel] = r; }); }
+    // 🔮 2026-11-25 한국전통운세(koreanfortune.kr) · 🏮 2026-12-16 도사님께 물어봐(askdosa.com) — 같은 서버 · 같은 관리자 키
+    try { (await fortuneSalesRows(fromIso, toIso)).forEach((r) => { agg['kf|' + r.day + '|' + r.app + '|' + r.product + '|' + r.channel] = r; }); }
     catch (e) { console.error('[admin] 운세 매출 조회 오류:', e.message); }
     return res.json({ rows: Object.values(agg) });
   } catch (err) {
