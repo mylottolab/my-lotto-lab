@@ -329,6 +329,18 @@ router.post('/restore', async (req, res) => {
       if (error) { console.error('[fortune] 심사 코드 저장 실패', error.message); return res.status(500).json({ error: 'db' }); }
       console.log('[fortune] 심사 코드 사용', uid.slice(0, 8));
     }
+    // 심사원이 상담방까지 볼 수 있게: 지금 고른 사람(bkey)으로 「말로 묻고 목소리로 듣기 · 상급」 상담 1회 (2026-12-17)
+    const rb = (req.body || {}).bkey;
+    if (okBkey(rb)) {
+      const coid = 'REVIEWCS:' + uid;
+      const { data: hc } = await supabase.from('fortune_orders').select('oid').eq('oid', coid).maybeSingle();
+      if (!hc) {
+        const { error: ce } = await supabase.from('fortune_orders').insert({
+          oid: coid, uid, email: GP_EMAIL, product: 'cvv2', bkey: rb, topic: 'cheongun', method: 'review', amount: 0, currency: 'KRW',
+          status: 'completed', completed_at: new Date().toISOString() });
+        if (ce) console.error('[fortune] 심사 상담 저장 실패', ce.message);
+      }
+    }
     return res.json({ ok: true });
   }
   if (/^GPA\.[0-9.-]+$/i.test(oid)) {
