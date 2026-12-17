@@ -15,6 +15,7 @@
 //     ask    { text } | { audio(base64), mime }  → 역술가 답(글)
 //     voice  { mid }               → 그 답을 역술가 목소리로(mp3 base64) — tv · vv 만
 //     end                          → 손님이 먼저 끝냄
+//     pause / resume               → 잠시 멈춤(2번까지) · 24시간 안에 이어서 하기
 //
 //   ⚠ Verify JWT 끕니다(앱은 로그인이 없습니다). 대신 주문번호 + 기기번호(또는 「구매 복원」으로 이어 붙인 기기)를 확인합니다.
 //   비밀값: OPENAI_API_KEY (여기에만 — 앱으로 나가지 않습니다)
@@ -150,7 +151,7 @@ function sysPrompt(a: Adv, s: any, nextQ: number) {
       ? `SESSION: The customer has just come in from the waiting room. Give your FIRST READING now: greet them by name in one short sentence, then read what they wrote in the intake form and any documents against their chart, then end by inviting their first question. This first reading does not count as one of their ${s.q_max} questions.`
       : `SESSION: This is question ${nextQ} of ${s.q_max}.` + (s.q_max - nextQ <= 2 ? ` Only ${s.q_max - nextQ} question(s) remain after this one; you may gently mention it at the end.` : ''),
     `CUSTOMER NAME: ${String(s.ctx?.name || '').slice(0, 40) || '(not given)'}`,
-    `READING DATA (JSON): ${JSON.stringify(s.ctx || {})}`,
+    `READING DATA (JSON): ${JSON.stringify((({ _pz, _pn, ...r }) => r)(s.ctx || {}))}`,
   ].join('\n');
 }
 
@@ -232,12 +233,21 @@ async function speak(a: Adv, text: string, lang: string, who: string) {
   return d as string;
 }
 
+// 잠시 멈춤 (2026-12-17 대표님) — 한 상담에 2번까지, 멈춘 뒤 24시간 안에 이어서 하기.
+//   멈춘 동안: ctx._pz = { at, left(ms) }, ends_at = 멈춘 때 + 24시간(이 시각이 지나면 상담 끝).
+//   이어서 하기: ends_at = 지금 + 남은 시간. ctx._pn = 멈춘 횟수. (표에 새 칸이 필요 없습니다)
+const PAUSE_MAX = 2, PAUSE_HOLD = 24 * 3600_000;
+const pzOf = (s: any) => (s?.ctx && s.ctx._pz && s.ctx._pz.at) ? s.ctx._pz : null;
+
 function view(s: any) {
   const now = Date.now(), end = new Date(s.ends_at).getTime();
   const over = !!s.closed_at || now >= end || s.q_used >= s.q_max;
+  const pz = pzOf(s), paused = !!pz && !over;
   return {
     started: true, advisor: s.advisor, mode: s.mode, tier: s.tier, lang: s.lang,
-    q_used: s.q_used, q_max: s.q_max, ends_at: s.ends_at, left_sec: Math.max(0, Math.round((end - now) / 1000)),
+    q_used: s.q_used, q_max: s.q_max, ends_at: s.ends_at,
+    left_sec: pz ? Math.max(0, Math.round(pz.left / 1000)) : Math.max(0, Math.round((end - now) / 1000)),
+    paused, resume_by: pz ? s.ends_at : null, pause_left: Math.max(0, PAUSE_MAX - (+(s.ctx?._pn) || 0)),
     over, purged: !!s.purged_at,
     msgs: (s.msgs || []).map((m: any) => ({ r: m.r, t: m.t, v: m.v ? 1 : 0 })),
   };
@@ -325,7 +335,7 @@ Deno.serve(async (req) => {
       if (!t) {
         const day = kstDay();
         const { count } = await admin.from('fortune_consult_intake').select('oid', { count: 'exact', head: true }).eq('day', day);
-        await admin.from('fortune_consult_intake').insert({ oid, ticket: (count || 0) + 11, day })   // 번호표는 11번부터 (2026-12-17 대표님).then(() => {}, () => {});
+        await admin.from('fortune_consult_intake').insert({ oid, ticket: (count || 0) + 11, day }).then(() => {}, () => {});   // 번호표는 11번부터 (2026-12-17 대표님)
         t = await getT();
       }
       if (!t) throw new Error('ticket');
@@ -399,7 +409,30 @@ Deno.serve(async (req) => {
       return json({ ok: true, ...view(s) });
     }
 
+    if (act === 'pause' || act === 'resume') {
+      const v = view(s), pz = pzOf(s), now = Date.now();
+      if (v.over) return json({ ok: false, error: 'over', ...v }, 409);
+      if (act === 'pause') {
+        if (pz) return json({ ok: true, ...v });
+        if (v.pause_left <= 0) return json({ ok: false, error: 'pause_max', ...v }, 409);
+        const left = new Date(s.ends_at).getTime() - now;
+        if (left < 30_000) return json({ ok: false, error: 'over', ...v }, 409);
+        const ctx = { ...(s.ctx || {}), _pz: { at: new Date(now).toISOString(), left }, _pn: (+(s.ctx?._pn) || 0) + 1 };
+        const ends_at = new Date(now + PAUSE_HOLD).toISOString();
+        const { data: u } = await admin.from('fortune_consults').update({ ctx, ends_at }).eq('oid', oid).select('*').maybeSingle();
+        s = u || (await admin.from('fortune_consults').select('*').eq('oid', oid).maybeSingle()).data;
+        return json({ ok: true, ...view(s) });
+      }
+      if (!pz) return json({ ok: true, ...v });
+      const { _pz, ...ctx } = s.ctx || {};
+      const ends_at = new Date(now + Math.max(0, +pz.left || 0)).toISOString();
+      const { data: u } = await admin.from('fortune_consults').update({ ctx, ends_at }).eq('oid', oid).select('*').maybeSingle();
+      s = u || (await admin.from('fortune_consults').select('*').eq('oid', oid).maybeSingle()).data;
+      return json({ ok: true, ...view(s) });
+    }
+
     if (act === 'ask') {
+      if (pzOf(s) && !view(s).over) return json({ ok: false, error: 'paused', ...view(s) }, 409);
       const voiceIn = s.mode === 'vt' || s.mode === 'vv';
       let text = String(b.text || '').trim().slice(0, TEXT_MAX), heard = false;
       const audio = typeof b.audio === 'string' ? b.audio : '';
