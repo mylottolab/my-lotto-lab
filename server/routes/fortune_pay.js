@@ -18,9 +18,10 @@
 //   POST /api/fortune/google/verify            { uid, productId, purchaseToken, bkey, year } — 안드로이드 앱 결제
 //
 //   🎁 선물 (2026-12-24 · sql/fortune_gift.sql)
-//   POST /api/fortune/gift/prepare            { email, sender, message, memo } — 1년 이용권 선물 결제창 값
+//   POST /api/fortune/gift/prepare            { product, email, sender, message, site } — 선물 결제창 값
+//          product: sub(1년 이용권) · saju(평생 사주) · toj(토정비결) · ctt1…cvv2(AI 역술가 상담) — site: 'dosa' 면 도사님께 물어봐
 //   GET  /api/fortune/gift/peek?code=          선물 보기
-//   POST /api/fortune/gift/redeem              { code, uid, email } — 받는 분 이메일로 1년 이용권 열기
+//   POST /api/fortune/gift/redeem              { code, uid, email, bkey, topic } — 받는 분 이메일(+사람 · 역술가)로 열기
 //
 //   사전 준비 SQL: sql/fortune_tables.sql (사용자가 SQL Editor에서 실행)
 // =====================================================================
@@ -230,7 +231,7 @@ const back = (res, ok, extra, oid) => res.redirect(`${siteOf(oid)}/#paid?${ok ? 
 // ── 이니시스: 결과 ──
 router.post('/inicis/return', async (req, res) => {
   const { P_STATUS, P_RMESG, P_MID, P_OID, P_AUTH_TID, P_AMT, P_IDCNAME } = req.body || {};
-  if (/^KG_/.test(String(P_OID || ''))) return giftReturn(req, res);   // 🎁 선물 결제
+  if (/^KGD?_/.test(String(P_OID || ''))) return giftReturn(req, res);   // 🎁 선물 결제
   if (P_STATUS !== '00') return back(res, false, 'msg=' + encodeURIComponent(P_RMESG || ''), P_OID);
   const { data: order } = await supabase.from('fortune_orders').select('*').eq('oid', P_OID).maybeSingle();
   if (!order) return back(res, false, 'msg=order', P_OID);
@@ -258,26 +259,30 @@ router.post('/inicis/noti', (req, res) => res.send('OK'));
 // ── 🎁 선물 (2026-12-24) ─────────────────────────────────────────────
 //   선물은 1년 이용권만(사람 · 날짜를 고르지 않아도 되는 상품). 값은 PRODUCTS.sub 그대로.
 //   돈을 낸 분에게는 열리지 않고(fortune_orders 에 넣지 않음) 선물 번호만 생깁니다.
-const GIFT_PRODUCTS = ['sub'];
+const GIFT_PRODUCTS = ['sub', 'saju', 'toj', 'ctt1', 'ctt2', 'ctv1', 'ctv2', 'cvt1', 'cvt2', 'cvv1', 'cvv2'];   // 2026-12-24 2차: 사주 · 토정비결 · 상담도
+/* 받을 때 고르는 것: 사주 · 토정비결 · 상담은 「누구의」(bkey), 상담은 「어느 역술가」(topic). 토정비결은 받는 날의 해(11월부터 새해 것 — 앱과 같음) */
+const tojYearNow = () => { const k = new Date(Date.now() + 9 * 3600e3); return k.getUTCMonth() + 1 >= 11 ? k.getUTCFullYear() + 1 : k.getUTCFullYear(); };
+/* 도사님께 물어봐에서 산 선물은 주문번호가 KGD_ 로 시작 — 결제 뒤 askdosa.com 으로 돌려보냄 */
+const giftSite = (oid) => (/^KGD_/.test(String(oid || '')) ? DOSA_SITE : SITE);
 /* 첫 글자는 M · G 가 아니게 — 「구매 복원」이 M…(애플) · GPA.(구글) 주문번호로 오해하지 않도록 */
 const giftCode = () => { const a = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789', f = 'ABCDEFHJKNPQRSTUVWXYZ23456789'; const b = crypto.randomBytes(12); let c = f[b[0] % f.length]; for (let i = 1; i < 12; i++) c += a[b[i] % a.length]; return c; };
 const normCode = (c) => String(c || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
 router.post('/gift/prepare', async (req, res) => {
-  const b = req.body || {}, product = GIFT_PRODUCTS.indexOf(b.product) >= 0 ? b.product : 'sub', p = PRODUCTS[product];
+  const b = req.body || {}, product = GIFT_PRODUCTS.indexOf(b.product) >= 0 ? b.product : 'sub', p = PRODUCTS[product], dosa = b.site === 'dosa';
   if (!okEmail(b.email)) return res.status(400).json({ error: '이메일을 확인해 주세요.' });
   if (!HASH_KEY) return res.status(500).json({ error: '카드 결제가 아직 설정되지 않았습니다.' });
-  const timestamp = Date.now().toString(), oid = `KG_${timestamp}_${crypto.randomBytes(3).toString('hex')}`, code = giftCode(), amt = String(p.krw);
+  const timestamp = Date.now().toString(), oid = `${dosa ? 'KGD' : 'KG'}_${timestamp}_${crypto.randomBytes(3).toString('hex')}`, code = giftCode(), amt = String(p.krw);
   const { error } = await supabase.from('fortune_gifts').insert({ code, oid, product, amount: p.krw, buyer_email: b.email.toLowerCase(),
     sender: String(b.sender || '').trim().slice(0, 30) || null, message: String(b.message || '').trim().slice(0, 200) || null,
     req_memo: String(b.memo || '').trim().slice(0, 300) || null });
   if (error) { console.error('[fortune] 선물 주문 저장 실패:', error.message); return res.status(500).json({ error: '결제 준비 중 오류가 발생했습니다.' }); }
-  res.json({ mid: MID, oid, amt, goodname: '한국전통운세 선물 · ' + p.name.ko, buyername: String(b.sender || 'KoreanFortune').slice(0, 30), buyeremail: b.email, timestamp,
+  res.json({ mid: MID, oid, amt, goodname: (dosa ? '도사님께 물어봐 선물 · ' : '한국전통운세 선물 · ') + p.name.ko, buyername: String(b.sender || 'KoreanFortune').slice(0, 30), buyeremail: b.email, timestamp,
     chkfake: sha512b64(`${amt}${oid}${timestamp}${HASH_KEY}`),
-    nextUrl: `${SERVER_URL}/api/fortune/inicis/return`, notiUrl: `${SERVER_URL}/api/fortune/inicis/noti`, closeUrl: `${SITE}/gift.html?webpaid=0` });
+    nextUrl: `${SERVER_URL}/api/fortune/inicis/return`, notiUrl: `${SERVER_URL}/api/fortune/inicis/noti`, closeUrl: `${dosa ? DOSA_SITE : SITE}/gift.html?webpaid=0` });
 });
 async function giftReturn(req, res) {
   const { P_STATUS, P_RMESG, P_MID, P_OID, P_AUTH_TID, P_AMT, P_IDCNAME } = req.body || {};
-  const go = (q) => res.redirect(`${SITE}/gift.html?${q}`);
+  const go = (q) => res.redirect(`${giftSite(P_OID)}/gift.html?${q}`);
   if (P_STATUS !== '00') return go('webpaid=0&msg=' + encodeURIComponent(P_RMESG || ''));
   const { data: g } = await supabase.from('fortune_gifts').select('*').eq('oid', P_OID).maybeSingle();
   if (!g) return go('webpaid=0&msg=order');
@@ -300,6 +305,11 @@ router.get('/gift/peek', async (req, res) => {
 router.post('/gift/redeem', async (req, res) => {
   const b = req.body || {}, code = normCode(b.code);
   if (code.length !== 12 || !okEmail(b.email) || (b.uid && !okUid(b.uid))) return res.status(400).json({ error: 'input' });
+  /* 사람 · 역술가가 필요한 선물이면 먼저 확인(번호를 쓰기 전에) */
+  const { data: g0 } = await supabase.from('fortune_gifts').select('product, status').eq('code', code).maybeSingle();
+  if (!g0 || g0.status === 'created') return res.status(404).json({ error: 'no_gift' });
+  if (g0.product !== 'sub' && !okBkey(b.bkey)) return res.status(400).json({ error: 'need_person' });
+  if (isCs(g0.product) && CS_ADV.indexOf(String(b.topic)) < 0) return res.status(400).json({ error: 'need_adv' });
   const email = b.email.toLowerCase();
   if (email === GP_EMAIL) return res.status(400).json({ error: 'input' });
   /* 먼저 「받음」으로 바꾼 한 번만 열립니다(두 번 누르거나 두 사람이 동시에 열어도 하나만) */
@@ -310,7 +320,9 @@ router.post('/gift/redeem', async (req, res) => {
     return res.status(409).json({ error: !g || g.status === 'created' ? 'no_gift' : g.status === 'redeemed' ? 'used' : 'canceled' });
   }
   const uid = b.uid || ('gift' + code.toLowerCase() + 'xxxx');   // 기기 번호가 없으면 이메일로만(구매 복원)
-  const order = { oid: code, uid, email, product: took[0].product, bkey: null, year: null, topic: null, method: 'gift', amount: 0, currency: 'KRW', lang: 'ko', status: 'created' };
+  const pr = took[0].product;
+  const order = { oid: code, uid, email, product: pr, bkey: pr === 'sub' ? null : b.bkey, year: pr === 'toj' ? tojYearNow() : null,
+    topic: isCs(pr) ? String(b.topic) : null, method: 'gift', amount: 0, currency: 'KRW', lang: 'ko', status: 'created' };
   const { error } = await supabase.from('fortune_orders').insert(order);
   if (error) {
     console.error('[fortune] 🔴 선물 받기 저장 실패 — 되돌림:', code, error.message);
@@ -319,7 +331,7 @@ router.post('/gift/redeem', async (req, res) => {
   }
   await grant(order);
   if (b.uid) await supabase.from('fortune_links').upsert({ uid: b.uid, email }, { onConflict: 'uid,email' });
-  res.json({ ok: true, product: took[0].product, order: code });
+  res.json({ ok: true, product: pr, order: code, year: order.year });
 });
 
 // ── PayPal ──
